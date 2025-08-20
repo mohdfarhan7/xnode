@@ -1,0 +1,1026 @@
+cat > app.py << 'EOF'
+from fastapi import FastAPI, Depends, HTTPException, status, Query, Form, File, UploadFile, Body, Path, Header, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy.orm import Session
+from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, JSON, Float, create_engine, Enum, text
+from sqlalchemy.ext.declarative import declarative_base
+from sqlalchemy.orm import relationship, sessionmaker
+from datetime import datetime, timedelta
+from typing import Optional, Dict, List, Any, Union
+import os
+from pydantic import BaseModel, ConfigDict, Field, EmailStr
+from urllib.parse import quote_plus
+import logging
+import sys
+from dotenv import load_dotenv
+from pydantic import validator
+import random
+import string
+import re
+from passlib.context import CryptContext
+import smtplib
+from email.mime.text import MIMEText
+from email.mime.multipart import MIMEMultipart
+from jose import jwt, JWTError
+from shutil import copyfileobj
+from fastapi.staticfiles import StaticFiles
+
+# Load environment variables
+load_dotenv()
+
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    handlers=[
+        logging.StreamHandler(sys.stdout)
+    ]
+)
+logger = logging.getLogger(__name__)
+
+# Initialize FastAPI app
+app = FastAPI(
+    title="XNode Auth Service",
+    description="Authentication service for XNode",
+    version="1.0.0"
+)
+
+# Add static file serving
+from fastapi.staticfiles import StaticFiles
+
+# Create static directory if it doesn't exist
+os.makedirs("static/profile_photos", exist_ok=True)
+
+# Mount the static directory
+app.mount("/static", StaticFiles(directory="static"), name="static")
+
+# Add CORS middleware
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"]
+)
+
+# Database configuration
+try:
+    encoded_password = quote_plus('TECH@#aitechnotech2020')
+    DATABASE_URL = f"postgresql://aitechnotech:{encoded_password}@localhost:5432/xnodedatabase"
+
+    # Ensure the database URL starts with postgresql://
+    if DATABASE_URL.startswith("postgres://"):
+        DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+
+    engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+    SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    Base = declarative_base()
+except Exception as e:
+    logger.error(f"Failed to initialize database: {str(e)}")
+    raise
+
+# Database dependency
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+# Health check endpoint
+@app.get("/health")
+async def health_check():
+    """Check the health of the service"""
+    try:
+        # Check database connection
+        db = SessionLocal()
+        try:
+            db.execute("SELECT 1")
+            db_status = True
+        except Exception as e:
+            logger.error(f"Database health check failed: {str(e)}")
+            db_status = False
+        finally:
+            db.close()
+
+        return {
+            "status": "healthy" if db_status else "unhealthy",
+            "database": "connected" if db_status else "disconnected",
+            "timestamp": datetime.utcnow().isoformat()
+        }
+    except Exception as e:
+        logger.error(f"Health check failed: {str(e)}")
+        return {
+            "status": "unhealthy",
+            "error": str(e),
+            "timestamp": datetime.utcnow().isoformat()
+        }
+
+# Database Models
+class User(Base):
+    __tablename__ = "users"
+    id = Column(Integer, primary_key=True)
+    user_name = Column(String, nullable=True)
+    email = Column(String, unique=True, index=True)
+    hashed_password = Column(String, nullable=True)
+    is_email_verified = Column(Boolean, default=False)
+    email_otp = Column(String, nullable=True)
+    email_otp_expires = Column(DateTime, nullable=True)
+    referred_by = Column(String, nullable=True)
+    referral_code = Column(String, nullable=True)
+    otp = Column(String, nullable=True)
+    otp_expires = Column(DateTime, nullable=True)
+    first_name = Column(String, nullable=True)
+    last_name = Column(String, nullable=True)
+    company_name = Column(String, nullable=True)
+    role = Column(String, nullable=True)
+    profile_photo = Column(String, nullable=True)
+    date_of_birth = Column(String, nullable=True)
+    present_address = Column(String, nullable=True)
+    permanent_address = Column(String, nullable=True)
+    city = Column(String, nullable=True)
+    postal_code = Column(String, nullable=True)
+    country = Column(String, nullable=True)
+    nationality = Column(String, nullable=True)  # Added for KYC
+    address = Column(String, nullable=True)      # Added for KYC
+    gender = Column(String, nullable=True)       # Added for KYC
+    is_admin = Column(Boolean, default=False)
+    wallet_address = Column(String, unique=True, nullable=True)
+    is_active = Column(Boolean, default=True)
+    phone_number = Column(String, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, onupdate=datetime.utcnow)
+    is_password = Column(Boolean, default=False)  # Flag for password reset
+
+# Pydantic Models
+class UserCreate(BaseModel):
+    email: EmailStr
+    password: str
+    full_name: str
+
+    model_config = ConfigDict(from_attributes=True)
+
+class UserResponse(BaseModel):
+    id: int
+    email: EmailStr
+    full_name: str
+    wallet_address: Optional[str] = None
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+# --- Admin Section (commented out) ---
+# class Admin(Base):
+#     __tablename__ = "admins"
+#     id = Column(Integer, primary_key=True)
+#     email = Column(String, unique=True, index=True)
+#     password = Column(String)
+#     created_at = Column(DateTime, default=datetime.utcnow)
+#     updated_at = Column(DateTime, onupdate=datetime.utcnow)
+
+# class AdminLogin(BaseModel):
+#     email: EmailStr
+#     password: str
+#
+#     model_config = ConfigDict(from_attributes=True)
+
+# class AdminResponse(BaseModel):
+#     id: int
+#     email: EmailStr
+#     created_at: datetime
+#
+#     model_config = ConfigDict(from_attributes=True)
+
+# Add Referral model
+class Referral(Base):
+    __tablename__ = "referrals"
+    id = Column(Integer, primary_key=True)
+    referrer_id = Column(Integer, ForeignKey('users.id'))
+    referred_id = Column(Integer, ForeignKey('users.id'))
+    referral_code = Column(String)
+    status = Column(String)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    referrer = relationship("User", foreign_keys=[referrer_id], backref="referrals_made")
+    referred = relationship("User", foreign_keys=[referred_id], backref="referrals_received")
+
+# Add helper functions/constants
+from passlib.context import CryptContext
+SECRET_KEY = "xnode_auth_secret_key_2024"
+ALGORITHM = "HS256"
+ACCESS_TOKEN_EXPIRE_MINUTES = 30
+pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto", bcrypt__rounds=12)
+
+def create_access_token(data: dict, expires_delta=None):
+    to_encode = data.copy()
+    if expires_delta:
+        expire = datetime.utcnow() + expires_delta
+    else:
+        expire = datetime.utcnow() + timedelta(minutes=15)
+    to_encode.update({"exp": expire})
+    encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+    return encoded_jwt
+
+def generate_referral_code(user_id, user_name):
+    base = (user_name or "user")[:3].upper() + str(user_id)
+    suffix = ''.join(random.choices(string.ascii_uppercase + string.digits, k=3))
+    return base + suffix
+
+def validate_email(email: str) -> bool:
+    """Simple email validation using regex."""
+    email_regex = r"^[\w\.-]+@[\w\.-]+\.\w+$"
+    return re.match(email_regex, email) is not None
+
+def validate_password(password: str) -> bool:
+    # At least 8 characters, one number, one special character
+    password_regex = r'^(?=.*[A-Za-z])(?=.*\d)(?=.*[@$!%*#?&])[A-Za-z\d@$!%*#?&]{8,}$'
+    return bool(re.match(password_regex, password))
+
+def send_verification_email(to_email, otp):
+    smtp_server = "smtp.gmail.com"
+    smtp_port = 587
+    from_email = "mail.linxora@gmail.com"
+    password = "hgrm hzcd vhlw dtow"  # App Password
+
+    subject = "Your OTP Code"
+    body = f"Your OTP code is: {otp}"
+
+    msg = MIMEMultipart()
+    msg["From"] = from_email
+    msg["To"] = to_email
+    msg["Subject"] = subject
+    msg.attach(MIMEText(body, "plain"))
+
+    try:
+        server = smtplib.SMTP(smtp_server, smtp_port)
+        server.starttls()
+        server.login(from_email, password)
+        server.sendmail(from_email, to_email, msg.as_string())
+        server.quit()
+    except Exception as e:
+        print(f"Failed to send email: {e}")
+        raise
+
+# Initialize database
+def init_db():
+    try:
+        # Create all tables defined by Base
+        Base.metadata.create_all(bind=engine)
+        logger.info("Database initialized successfully")
+
+    except Exception as e:
+        logger.error(f"Failed to initialize database: {str(e)}")
+        raise
+
+# Startup event
+@app.on_event("startup")
+async def startup_event():
+    try:
+        logger.info("Starting up XNode Auth service...")
+        init_db()
+        # Create default admin user
+        db = SessionLocal()
+        try:
+            # create_default_admin(db) # This line is commented out
+            pass # No default admin creation for now
+        finally:
+            db.close()
+        logger.info("XNode Auth service started successfully")
+    except Exception as e:
+        logger.error(f"Failed to start XNode Auth service: {str(e)}")
+        raise
+
+# Shutdown event
+@app.on_event("shutdown")
+async def shutdown_event():
+    logger.info("Shutting down XNode Auth service...")
+
+# --- USER SECTION ---
+# All endpoints below are tagged as 'USER SECTION'
+
+def get_current_user(Authorization: str = Header(...), db: Session = Depends(get_db)):
+    if not Authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Invalid or missing Authorization header.")
+    token = Authorization.split(" ", 1)[1]
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        email = payload.get("sub")
+        if not email:
+            raise HTTPException(status_code=401, detail="Invalid token payload.")
+    except JWTError as e:
+        raise HTTPException(status_code=401, detail=f"Invalid or expired token: {str(e)}")
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+    return user
+
+@app.post("/register", tags=["USER SECTION"])
+async def register_user(
+    username: str = Form(...),
+    email: str = Form(...),
+    password: str = Form(...),
+    confirm_password: str = Form(...),
+    db: Session = Depends(get_db)
+):
+    try:
+        if password != confirm_password:
+            return {"status": "0", "message": "Passwords do not match."}
+        if not validate_email(email):
+            return {"status": "0", "message": "Invalid email format."}
+        if not validate_password(password):
+            return {"status": "0", "message": "Password must be at least 8 characters long and contain at least one number and one special character (@$!%*#?&)"}
+        existing_user = db.query(User).filter(
+            User.email == email,
+            User.is_active == True,
+            User.is_email_verified == True
+        ).first()
+        if existing_user:
+            return {"status": "0", "message": "Email is already registered."}
+        unverified_user = db.query(User).filter(
+            User.email == email,
+            User.is_active == False,
+            User.is_email_verified == False
+        ).first()
+        email_otp = "9999"
+        email_otp_expires = datetime.utcnow() + timedelta(minutes=10)
+        if unverified_user:
+            unverified_user.user_name = username.strip()
+            unverified_user.hashed_password = pwd_context.hash(password)
+            unverified_user.email_otp = email_otp
+            unverified_user.email_otp_expires = email_otp_expires
+            db.commit()
+            db.refresh(unverified_user)
+            send_verification_email(email, email_otp)
+            return {
+                "status": "1",
+                "message": "Please verify your email with the OTP sent.",
+                "id": str(unverified_user.id)
+            }
+        temp_user = User(
+            user_name=username.strip(),
+            email=email,
+            hashed_password=pwd_context.hash(password),
+            is_email_verified=False,
+            email_otp=email_otp,
+            email_otp_expires=email_otp_expires,
+            is_active=False,
+            profile_photo='/static/profile_photos/user_15.jpg'
+        )
+        db.add(temp_user)
+        db.commit()
+        db.refresh(temp_user)
+        send_verification_email(email, email_otp)
+        return {
+            "status": "1",
+            "message": "Please verify your email with the OTP sent.",
+            "id": str(temp_user.id)
+        }
+    except Exception as e:
+        db.rollback()
+        print(f"Registration error: {str(e)}")
+        return {"status": "0", "message": f"Registration failed. Please try again. Error: {str(e)}"}
+
+@app.post("/verify-email-otp", tags=["USER SECTION"])
+async def verify_email_otp(
+    email: str = Form(...),
+    otp: str = Form(...),
+    db: Session = Depends(get_db)
+):
+    try:
+        user = db.query(User).filter(User.email == email).first()
+        if not user:
+            return {"status": "0", "message": "Email not found. Please register first."}
+        if not user.email_otp or not user.email_otp_expires:
+            db.delete(user)
+            db.commit()
+            return {"status": "0", "message": "No OTP found. Please register again."}
+        if datetime.utcnow() > user.email_otp_expires:
+            db.delete(user)
+            db.commit()
+            return {"status": "0", "message": "OTP has expired. Please register again."}
+        if user.email_otp != otp:
+            return {"status": "0", "message": "Invalid OTP. Please try again."}
+        referral_code = generate_referral_code(user.id, user.user_name)
+        user.referral_code = referral_code
+        user.is_email_verified = True
+        user.is_active = True
+        user.email_otp = None
+        user.email_otp_expires = None
+        if user.referred_by:
+            referrer = db.query(User).filter(User.referral_code == user.referred_by).first()
+            if referrer:
+                referral = Referral(
+                    referrer_id=referrer.id,
+                    referred_id=user.id,
+                    referral_code=user.referred_by,
+                    status="completed"
+                )
+                db.add(referral)
+        db.commit()
+        access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+        access_token = create_access_token(
+            data={"sub": email},
+            expires_delta=access_token_expires
+        )
+        return {
+            "status": "1",
+            "message": "Email verified successfully! You can now set up your profile.",
+            "result": {
+                "id": str(user.id),
+                "email": user.email,
+                "referral_code": user.referral_code,
+                "token": access_token
+            }
+        }
+    except Exception as e:
+        db.rollback()
+        print(f"Email verification error: {str(e)}")
+        return {"status": "0", "message": "OTP verification failed. Please try again."}
+
+@app.post("/login", tags=["USER SECTION"])
+async def login(
+    email: str = Form(...),
+    password: str = Form(...),
+    db: Session = Depends(get_db)
+):
+    try:
+        user = db.query(User).filter(User.email == email).first()
+        if not user:
+            return {"status": "0", "message": "Email address not found. Please check your email or register."}
+        if not pwd_context.verify(password, user.hashed_password):
+            return {"status": "0", "message": "Incorrect password. Please try again."}
+        if not user.is_email_verified:
+            return {"status": "0", "message": "Please verify your email before logging in."}
+        if not user.is_active:
+            return {"status": "0", "message": "Your account is inactive. Please contact support."}
+        access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+        access_token = create_access_token(
+            data={"sub": email},
+            expires_delta=access_token_expires
+        )
+        return {
+            "status": "1",
+            "message": "Login successful",
+            "result": {
+                "id": str(user.id),
+                "user_name": user.user_name,
+                "email": user.email,
+                "token": access_token,
+                "is_admin": user.is_admin
+            }
+        }
+    except Exception as e:
+        print(f"Login error: {str(e)}")
+        return {"status": "0", "message": "Login failed. Please try again."}
+
+@app.post("/forgot-password", tags=["USER SECTION"])
+async def forgot_password(email: str = Form(...), db: Session = Depends(get_db)):
+    try:
+        user = db.query(User).filter(User.email == email).first()
+        if not user:
+            return {"status": "0", "message": "Email address not found. Please check your email or register", "result": {}}
+        if not user.is_active or not user.is_email_verified:
+            return {"status": "0", "message": "Account is not active or email is not verified. Please complete registration first.", "result": {}}
+        otp = "9999"
+        otp_expires = datetime.utcnow() + timedelta(minutes=10)
+        user.otp = otp
+        user.otp_expires = otp_expires
+        db.commit()
+        send_verification_email(email, otp)
+        return {
+            "status": "1",
+            "message": f"OTP has been sent to {email}",
+            "result": {
+                "email": email
+            }
+        }
+    except Exception as e:
+        db.rollback()
+        print(f"Forgot password error: {str(e)}")
+        return {"status": "0", "message": "Failed to send OTP. Please try again later", "result": {}}
+
+@app.post("/verify-otp", tags=["USER SECTION"])
+async def verify_otp(
+    email: str = Form(...),
+    otp: str = Form(...),
+    db: Session = Depends(get_db)
+):
+    try:
+        user = db.query(User).filter(User.email == email).first()
+        if not user:
+            return {"status": "0", "message": "Email address not found. Please check your email or register"}
+        if not user.otp or not user.otp_expires:
+            return {"status": "0", "message": "No OTP found. Please request a new OTP"}
+        if datetime.utcnow() > user.otp_expires:
+            return {"status": "0", "message": "OTP has expired. Please request a new OTP"}
+        if user.otp != otp:
+            return {"status": "0", "message": "Invalid OTP. Please enter the correct OTP"}
+        user.otp = None
+        user.otp_expires = None
+        user.is_password = True  # Set flag after OTP verification
+        db.commit()
+        return {
+            "status": "1",
+            "message": "OTP verified successfully",
+            "result": {
+                "id": str(user.id),
+                "email": user.email
+            }
+        }
+    except Exception as e:
+        db.rollback()
+        print(f"OTP verification error: {str(e)}")
+        return {"status": "0", "message": "OTP verification failed. Please try again."}
+
+@app.post("/update-password", tags=["USER SECTION"])
+async def update_password(
+    email: str = Form(...),
+    password: str = Form(...),
+    confirm_password: str = Form(...),
+    db: Session = Depends(get_db)
+):
+    try:
+        user = db.query(User).filter(User.email == email).first()
+        if not user:
+            return {"status": "0", "message": "User not found. Please check your email address.", "result": {}}
+        # Require account verification
+        if not user.is_active or not user.is_email_verified:
+            return {"status": "0", "message": "Account is not active or email is not verified. Please complete registration first.", "result": {}}
+        # Only allow password update if is_password flag is True
+        if not user.is_password:
+            return {"status": "0", "message": "OTP verification required before updating password. Please verify OTP first.", "result": {}}
+        if password != confirm_password:
+            return {"status": "0", "message": "Passwords do not match."}
+        if not validate_password(password):
+            return {"status": "0", "message": "Password must be at least 8 characters long and contain at least one number and one special character (@$!%*#?&)", "result": {}}
+        hashed_password = pwd_context.hash(password)
+        user.hashed_password = hashed_password
+        user.is_password = False  # Reset flag after password update
+        db.commit()
+        return {
+            "status": "1",
+            "message": "Password updated successfully",
+            "user_data": {
+                "id": str(user.id),
+                "user_name": user.user_name,
+                "email": user.email,
+                "is_admin": user.is_admin
+            }
+        }
+    except Exception as e:
+        db.rollback()
+        return {"status": "0", "message": "Failed to update password. Please try again later", "result": {}}
+
+
+@app.post("/edit_profile", tags=["USER SECTION"])
+async def edit_profile(
+    first_name: str = Form(None),
+    last_name: str = Form(None),
+    phone_number: str = Form(None),
+    password: str = Form(None),
+    profile_photo: UploadFile = File(None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    try:
+        user = current_user
+        # Require account verification
+        if not user.is_active or not user.is_email_verified:
+            return {"status": "0", "message": "Account is not active or email is not verified. Please complete registration first."}
+        # Phone number validation and uniqueness
+        if phone_number is not None:
+            if not re.match(r'^\+?\d{10,15}$', phone_number):
+                return {"status": "0", "message": "Invalid phone number format. Must be 10-15 digits, can start with +."}
+            existing_phone = db.query(User).filter(User.phone_number == phone_number, User.id != user.id).first()
+            if existing_phone:
+                return {"status": "0", "message": "Phone number already in use by another user."}
+            user.phone_number = phone_number
+        if first_name is not None:
+            user.first_name = first_name
+        if last_name is not None:
+            user.last_name = last_name
+        if password:
+            if not validate_password(password):
+                return {"status": "0", "message": "Password must be at least 8 characters long and contain at least one number and one special character (@$!%*#?&)"}
+            user.hashed_password = pwd_context.hash(password)
+        # Profile photo upload (optional)
+        if profile_photo is not None:
+            try:
+                upload_dir = "static/profile_photos"
+                os.makedirs(upload_dir, exist_ok=True)
+                file_ext = os.path.splitext(profile_photo.filename)[1]
+                file_name = f"user_{user.id}{file_ext}"
+                file_path = os.path.join(upload_dir, file_name)
+                if user.profile_photo and os.path.exists(user.profile_photo.replace("/static/", "static/")):
+                    os.remove(user.profile_photo.replace("/static/", "static/"))
+                with open(file_path, "wb") as buffer:
+                    copyfileobj(profile_photo.file, buffer)
+                user.profile_photo = f"/static/profile_photos/{file_name}"
+            except Exception as e:
+                return {"status": "0", "message": f"Failed to upload profile photo: {str(e)}"}
+        db.commit()
+        db.refresh(user)
+        profile_photo_url = None
+        if user.profile_photo:
+            profile_photo_url = f"https://aitechnotech.in/xnode{user.profile_photo}"
+        return {
+            "status": "1",
+            "message": "Profile updated successfully!",
+            "result": {
+                "id": str(user.id),
+                "email": user.email,
+                "first_name": user.first_name,
+                "last_name": user.last_name,
+                "phone_number": user.phone_number,
+                "profile_photo": profile_photo_url
+            }
+        }
+    except Exception as e:
+        db.rollback()
+        return {"status": "0", "message": f"Failed to update profile. Error: {str(e)}"}
+
+@app.post("/login/google", tags=["USER SECTION"])
+async def login_google(
+    email: str = Form(...),
+    token: str = Form(...),
+    user_name: str = Form(None),
+    db: Session = Depends(get_db)
+):
+    if not token or not email:
+        return {"status": "0", "message": "Missing token or email."}
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        user = User(
+            user_name=user_name or email.split('@')[0],
+            email=email,
+            hashed_password="",
+            is_email_verified=True,
+            profile_photo='/static/profile_photos/user_15.jpg'
+        )
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+    access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+    access_token = create_access_token(
+        data={"sub": email},
+        expires_delta=access_token_expires
+    )
+    return {
+        "status": "1",
+        "message": "Google login successful",
+        "result": {
+            "id": str(user.id),
+            "user_name": user.user_name,
+            "email": user.email,
+            "token": access_token
+        }
+    }
+
+@app.post("/login/linkedin", tags=["USER SECTION"])
+async def login_linkedin(
+    email: str = Form(...),
+    token: str = Form(...),
+    user_name: str = Form(None),
+    db: Session = Depends(get_db)
+):
+    if not token or not email:
+        return {"status": "0", "message": "Missing token or email."}
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        user = User(
+            user_name=user_name or email.split('@')[0],
+            email=email,
+            hashed_password="",
+            is_email_verified=True,
+            profile_photo='/static/profile_photos/user_15.jpg'
+        )
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+    access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+    access_token = create_access_token(
+        data={"sub": email},
+        expires_delta=access_token_expires
+    )
+    return {
+        "status": "1",
+        "message": "LinkedIn login successful",
+        "result": {
+            "id": str(user.id),
+            "user_name": user.user_name,
+            "email": user.email,
+            "token": access_token
+        }
+    }
+
+# @app.get("/referral-details/{user_id}", tags=["USER SECTION"])
+# async def get_referral_details(
+#     user_id: int,
+#     db: Session = Depends(get_db)
+# ):
+#     try:
+#         user = db.query(User).filter(User.id == user_id).first()
+#         if not user:
+#             return {"status": "0", "message": "User not found."}
+#         referrals_made = db.query(Referral).filter(Referral.referrer_id == user_id).all()
+#         referred_by = None
+#         if user.referred_by:
+#             referrer = db.query(User).filter(User.referral_code == user.referred_by).first()
+#             if referrer:
+#                 referred_by = {
+#                     "id": str(referrer.id),
+#                     "user_name": referrer.user_name,
+#                     "email": referrer.email
+#                 }
+#         return {
+#             "status": "1",
+#             "message": "Referral details retrieved successfully",
+#             "result": {
+#                 "user_id": str(user.id),
+#                 "referral_code": user.referral_code,
+#                 "referred_by": referred_by,
+#                 "referrals_made": [
+#                     {
+#                         "referred_id": str(ref.referred_id),
+#                         "referred_user": {
+#                             "user_name": ref.referred.user_name,
+#                             "email": ref.referred.email
+#                         },
+#                         "status": ref.status,
+#                         "created_at": ref.created_at.strftime("%Y-%m-%d %H:%M:%S")
+#                     } for ref in referrals_made
+#                 ]
+#             }
+#         }
+#     except Exception as e:
+#         return {"status": "0", "message": "Failed to retrieve referral details."}
+
+# @app.post("/user-profile", tags=["USER SECTION"])
+# async def user_profile(
+#     user_name: str = Form(...),
+#     email: str = Form(...),
+#     password: str = Form(None),
+#     date_of_birth: str = Form(None),
+#     present_address: str = Form(None),
+#     permanent_address: str = Form(None),
+#     city: str = Form(None),
+#     postal_code: str = Form(None),
+#     country: str = Form(None),
+#     first_name: str = Form(None),
+#     last_name: str = Form(None),
+#     company_name: str = Form(None),
+#     role: str = Form(None),
+#     profile_photo: UploadFile = File(None),
+#     db: Session = Depends(get_db)
+# ):
+#     try:
+#         user = db.query(User).filter(User.email == email).first()
+#         if not user:
+#             return {"status": "0", "message": "User not found."}
+#         user.user_name = user_name
+#         if password:
+#             if not validate_password(password):
+#                 return {"status": "0", "message": "Password must be at least 8 characters long and contain at least one number and one special character (@$!%*#?&)"}
+#             user.hashed_password = pwd_context.hash(password)
+#         user.first_name = first_name
+#         user.last_name = last_name
+#         user.company_name = company_name
+#         user.role = role
+#         if date_of_birth:
+#             user.date_of_birth = date_of_birth
+#         if present_address:
+#             user.present_address = present_address
+#         if permanent_address:
+#             user.permanent_address = permanent_address
+#         if city:
+#             user.city = city
+#         if postal_code:
+#             user.postal_code = postal_code
+#         if country:
+#             user.country = country
+#         if profile_photo:
+#             try:
+#                 upload_dir = "static/profile_photos"
+#                 os.makedirs(upload_dir, exist_ok=True)
+#                 file_ext = os.path.splitext(profile_photo.filename)[1]
+#                 file_name = f"user_{user.id}{file_ext}"
+#                 file_path = os.path.join(upload_dir, file_name)
+#                 if user.profile_photo and os.path.exists(user.profile_photo.replace("/static/", "static/")):
+#                     os.remove(user.profile_photo.replace("/static/", "static/"))
+#                 with open(file_path, "wb") as buffer:
+#                     copyfileobj(profile_photo.file, buffer)
+#                 user.profile_photo = f"/static/profile_photos/{file_name}"
+#             except Exception as e:
+#                 return {"status": "0", "message": f"Failed to upload profile photo: {str(e)}"}
+#         db.commit()
+#         db.refresh(user)
+#         profile_photo_url = None
+#         if user.profile_photo:
+#             # Use production domain for profile photos
+#             profile_photo_url = f"https://aitechnotech.in/xnode{user.profile_photo}"
+#         return {
+#             "status": "1",
+#             "message": "Profile updated successfully!",
+#             "result": {
+#                 "id": str(user.id),
+#                 "user_name": user.user_name,
+#                 "email": user.email,
+#                 "first_name": user.first_name,
+#                 "last_name": user.last_name,
+#                 "company_name": user.company_name,
+#                 "role": user.role,
+#                 "date_of_birth": getattr(user, 'date_of_birth', None),
+#                 "present_address": getattr(user, 'present_address', None),
+#                 "permanent_address": getattr(user, 'permanent_address', None),
+#                 "city": getattr(user, 'city', None),
+#                 "postal_code": getattr(user, 'postal_code', None),
+#                 "country": getattr(user, 'country', None),
+#                 "profile_photo": profile_photo_url
+#             }
+#         }
+#     except Exception as e:
+#         db.rollback()
+#         return {"status": "0", "message": f"Failed to update profile. Error: {str(e)}"}
+
+@app.post("/profile_kyc", tags=["USER SECTION"])
+async def profile_kyc(
+    name: str = Form(...),
+    surname: str = Form(...),
+    country: str = Form(...),
+    nationality: str = Form(...),
+    address: str = Form(...),
+    gender: str = Form(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    try:
+        user = current_user
+        # Require account verification
+        if not user.is_active or not user.is_email_verified:
+            return {"status": "0", "message": "Account is not active or email is not verified. Please complete registration first."}
+        user.first_name = name
+        user.last_name = surname
+        user.country = country
+        user.nationality = nationality
+        user.address = address
+        user.gender = gender
+        db.commit()
+        db.refresh(user)
+        return {
+            "status": "1",
+            "message": "KYC profile updated successfully!",
+            "result": {
+                "id": str(user.id),
+                "email": user.email,
+                "first_name": user.first_name,
+                "last_name": user.last_name,
+                "country": user.country,
+                "nationality": user.nationality,
+                "address": user.address,
+                "gender": user.gender
+            }
+        }
+    except Exception as e:
+        db.rollback()
+        return {"status": "0", "message": f"Failed to update KYC profile. Error: {str(e)}"}
+
+@app.get("/get_user_profile", tags=["USER SECTION"])
+async def get_user_profile(
+    current_user: User = Depends(get_current_user)
+):
+    try:
+        user = current_user
+        if not user.is_active or not user.is_email_verified:
+            return {"status": "0", "message": "Account is not active or email is not verified. Please complete registration first."}
+        profile_photo_url = None
+        if user.profile_photo:
+            profile_photo_url = f"https://aitechnotech.in/xnode{user.profile_photo}"
+        return {
+            "status": "1",
+            "message": "User profile retrieved successfully",
+            "result": {
+                "id": str(user.id),
+                "user_name": user.user_name,
+                "email": user.email,
+                "first_name": user.first_name,
+                "last_name": user.last_name,
+                "phone_number": user.phone_number,
+                "country": user.country,
+                "nationality": user.nationality,
+                "address": user.address,
+                "gender": user.gender,
+                "profile_photo": profile_photo_url,
+                "is_email_verified": user.is_email_verified,
+                "is_active": user.is_active,
+                "created_at": user.created_at.strftime("%Y-%m-%d %H:%M:%S") if user.created_at else None,
+                "referral_code": user.referral_code
+            }
+        }
+    except Exception as e:
+        print(f"Error retrieving user profile: {str(e)}")
+        return {"status": "0", "message": "Failed to retrieve user profile."}
+
+# # Admin endpoints
+# @app.post("/admin/login", response_model=AdminResponse, tags=["Admin"])
+# async def admin_login(
+#     login_data: AdminLogin,
+#     db: Session = Depends(get_db)
+# ):
+#     """
+#     Admin login endpoint.
+#     Validates admin credentials and returns admin details if successful.
+#     """
+#     try:
+#         # Find admin by email
+#         admin = db.query(Admin).filter(Admin.email == login_data.email).first()
+#         if not admin:
+#             raise HTTPException(
+#                 status_code=status.HTTP_401_UNAUTHORIZED,
+#                 detail="Invalid email or password"
+#             )
+
+#         # Verify password
+#         if admin.password != login_data.password:  # In production, use proper password hashing
+#             raise HTTPException(
+#                 status_code=status.HTTP_401_UNAUTHORIZED,
+#                 detail="Invalid email or password"
+#             )
+
+#         return admin
+
+#     except HTTPException as he:
+#         raise he
+#     except Exception as e:
+#         logger.error(f"Unexpected error during admin login: {str(e)}")
+#         raise HTTPException(
+#             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+#             detail="An unexpected error occurred during login"
+#         )
+
+# def create_default_admin(db: Session):
+#     """Create default admin user if it doesn't exist"""
+#     try:
+#         # Check if default admin exists
+#         default_admin = db.query(Admin).filter(Admin.email == "admin@gmail.com").first()
+#         if not default_admin:
+#             # Create default admin
+#             default_admin = Admin(
+#                 email="admin@gmail.com",
+#                 password="Admin@123"  # In production, use proper password hashing
+#             )
+#             db.add(default_admin)
+#             db.commit()
+#             logger.info("Default admin user created successfully")
+#     except Exception as e:
+#         db.rollback()
+#         logger.error(f"Failed to create default admin: {str(e)}")
+#         raise
+
+@app.get("/node_plans", tags=["Plans"])
+async def get_node_plans():
+    plans = [
+        {
+            "tag": "NEW RELEASE",
+            "title": "Basic Node",
+            "subtitle": "Ideal for starters",
+            "features": [
+                "Earn $10/week",
+                "Start with $200",
+                "24/7 Network uptime",
+                "Full platform protection",
+                "Auto payout system"
+            ],
+            "price": 200,
+            "price_display": "$200"
+        },
+        {
+            "tag": None,
+            "title": "Pro Node",
+            "subtitle": "Best value & faster returns",
+            "features": [
+                "Earn $30/week",
+                "Start with $500",
+                "Zero downtime nodes",
+                "AI-powered monitoring",
+                "Auto payout enabled"
+            ],
+            "price": 500,
+            "price_display": "$500"
+        },
+        {
+            "tag": "FLEXI PAY",
+            "title": "Flexi Plan",
+            "subtitle": "Pay over time",
+            "features": [
+                "Earn $5/week after full payment",
+                "Available in monthly blocks",
+                "Easy upgrade to Pro Node",
+                "Auto smart scheduling",
+                "Starting from just $50"
+            ],
+            "price": 50,
+            "price_display": "$50.00"
+        }
+    ]
+    return {"status": "1", "plans": plans}
+EOF

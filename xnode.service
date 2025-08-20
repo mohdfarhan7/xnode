@@ -1,0 +1,15 @@
+[Unit]
+Description=XNode FastAPI Application
+After=network.target postgresql.service
+
+[Service]
+User=aitechnotech
+Group=aitechnotech
+WorkingDirectory=/home/aitechnotech/xnode
+Environment="PATH=/home/aitechnotech/xnode/venv/bin"
+ExecStart=/home/aitechnotech/xnode/venv/bin/uvicorn app:app --host 0.0.0.0 --port 8000 --workers 4
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target 
